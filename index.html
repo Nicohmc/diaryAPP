@@ -582,6 +582,8 @@ textarea::placeholder{color:rgba(0,0,0,.42)}
       <button class="btn" id="exportBtn">⬇️ 匯出備份檔</button>
       <label class="btn" style="cursor:pointer">⬆️ 匯入備份檔<input type="file" id="importFile" accept="application/json,.json" hidden></label>
     </div>
+    <button class="btn" id="diagBtn" style="margin-top:12px">🔍 檢查照片功能</button>
+    <div id="diagOut" style="font-size:13px;line-height:1.6;margin-top:8px;white-space:pre-wrap"></div>
     <button class="btn danger" id="logoutBtn" style="margin-top:16px">登出這台裝置</button>
   </div>
 </div>
@@ -742,7 +744,7 @@ async function idbSet(k,v){ const db=await idbP; if(!db){ memPhotos.set(k,v); re
 async function idbDel(k){ memPhotos.delete(k); const db=await idbP; if(!db) return; return new Promise(r=>{ try{ const t=db.transaction("p","readwrite"); t.objectStore("p").delete(k); t.oncomplete=()=>r(); t.onerror=()=>r(); }catch(e){ r(); } }); }
 async function idbClear(){ memPhotos.clear(); const db=await idbP; if(!db) return; return new Promise(r=>{ try{ const t=db.transaction("p","readwrite"); t.objectStore("p").clear(); t.oncomplete=()=>r(); t.onerror=()=>r(); }catch(e){ r(); } }); }
 const photoKey = n => n.photoId ? "id:" + n.photoId : (n.photoRef || null);
-const photoJobs = new Map(), photoWait = []; let photoBusy = 0;
+const photoJobs = new Map(), photoWait = []; let photoBusy = 0, photoErr = "";
 const photoSlot = () => new Promise(r => { if(photoBusy < 3){ photoBusy++; r(); } else photoWait.push(r); });
 const photoFree = () => { const nx = photoWait.shift(); if(nx) nx(); else photoBusy--; };
 async function photoGet(n){
@@ -753,7 +755,7 @@ async function photoGet(n){
   const job = (async () => {
     await photoSlot();
     try{ const d = await api({action:"getPhoto", fileId:n.photoId}); const url = "data:image/jpeg;base64," + d.data; await idbSet(key, url); return url; }
-    catch(e){ return null; }
+    catch(e){ photoErr = e.message || "失敗"; return null; }
     finally{ photoFree(); photoJobs.delete(key); }
   })();
   photoJobs.set(key, job); return job;
@@ -763,7 +765,12 @@ function attachPhoto(b, n){
   const ph = el("div","pph","📷 照片載入中…"); b.append(ph);
   photoGet(n).then(url => {
     if(url){ const img = el("img"); img.alt = "便利貼上的照片"; img.src = url; ph.replaceWith(img); }
-    else ph.textContent = "📷 有一張照片（連上網路後顯示）";
+    else{
+      const why = !navigator.onLine ? "目前離線" : !cfg.key ? "尚未輸入密碼" : n.photoRef && !n.photoId ? "還沒上傳成功，請看上方同步狀態" : photoErr ? (/未知的動作/.test(photoErr) ? "Code.gs 還沒更新" : photoErr) : "";
+      ph.textContent = "📷 照片載入失敗" + (why ? "：" + why : "") + "，點一下重試";
+      ph.style.cursor = "pointer";
+      ph.onclick = e => { e.stopPropagation(); photoErr = ""; const hold = el("div"); attachPhoto(hold, n); if(hold.firstChild) ph.replaceWith(hold.firstChild); };
+    }
   });
 }
 
@@ -1788,6 +1795,21 @@ $("importFile").onchange = async e => {
     });
     saveLocal(); render(); showStatus(); $("cfgErr").textContent = `已匯入 ${ok.length} 筆。`; sync();
   }catch(err){ $("cfgErr").textContent = "這個檔案看起來不是日常收藏家的備份檔。"; }
+};
+$("diagBtn").onclick = async () => {
+  const o = $("diagOut"); const say = t => { o.textContent += t + "\n"; }; o.textContent = "";
+  if(!cfg.key){ say("❌ 這台裝置還沒輸入密碼"); return; }
+  if(!navigator.onLine){ say("❌ 目前沒有網路"); return; }
+  try{ const r = await api({action:"version"}); say("✅ 連到 Apps Script，版本 v" + r.v); if(!(r.v >= 5)){ say("❌ Code.gs 太舊，請貼上最新版並用『新版本』重新部署"); return; } }
+  catch(e){ say("❌ 連不到 Apps Script：" + e.message + (e.server ? "（密碼可能不對，或 Code.gs 太舊）" : "（網址或網路有問題）")); return; }
+  const tiny = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+  try{
+    const u = await api({action:"uploadPhoto", noteId:"diag-test", data:tiny}); say("✅ 上傳測試成功");
+    try{ await api({action:"getPhoto", fileId:u.fileId}); say("✅ 讀取測試成功，照片功能正常"); }catch(e){ say("❌ 讀取失敗：" + e.message); }
+  }catch(e){
+    say("❌ 上傳失敗：" + e.message);
+    say(/未知的動作/.test(e.message) ? "→ Code.gs 還沒更新成有照片功能的版本，請貼上最新 Code.gs 並重新部署。" : "→ 多半是雲端硬碟尚未授權：在 Apps Script 選函式 authorize 按執行並同意，再『管理部署作業 → 鉛筆 → 新版本 → 部署』。");
+  }
 };
 $("logoutBtn").onclick = () => {
   const n = queue.length;
